@@ -1,0 +1,51 @@
+[package]
+name = "better-mouse-keys"
+version = "0.1.0"
+edition = "2021"
+description = "Smooth, configurable mouse keys for Windows with interpolated movement and multi-key direction combining"
+authors = ["Your Name <your@email.com>"]
+
+[dependencies]
+# Windows API bindings
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Accessibility",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+
+# Serialization for config
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# System tray
+tray-icon = "0.14"
+
+# Async runtime for smooth movement
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+# Logging
+log = "0.4"
+env_logger = "0.11"
+
+# Directory paths
+dirs = "5.0"
+
+# Error handling
+anyhow = "1.0"
+
+[build-dependencies]
+embed-resource = "2"
+
+[[bin]]
+name = "better-mouse-keys"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

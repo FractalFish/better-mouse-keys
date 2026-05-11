@@ -1,0 +1,10 @@
+/target
+Cargo.lock
+*.log
+nul
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
