@@ -24,6 +24,10 @@ pub fn detect_system_refresh_rate() -> u32 {
     60
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Virtual key code type (Windows VK codes)
 pub type VkCode = u32;
 
@@ -76,6 +80,9 @@ impl Default for SpeedSettings {
 /// Interpolation/animation settings
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InterpolationSettings {
+    /// Automatically use the display's actual refresh rate; set false to use target_fps manually
+    #[serde(default = "default_true")]
+    pub auto_detect_fps: bool,
     /// Target FPS for smooth movement (higher = smoother but more CPU)
     pub target_fps: u32,
     /// Easing function: "linear", "ease_in", "ease_out", "ease_in_out", "smooth_step"
@@ -87,7 +94,8 @@ pub struct InterpolationSettings {
 impl Default for InterpolationSettings {
     fn default() -> Self {
         Self {
-            target_fps: detect_system_refresh_rate(),
+            auto_detect_fps: true,
+            target_fps: 60,
             easing_function: "smooth_step".to_string(),
             direction_smoothing: 0.3,
         }
@@ -216,18 +224,24 @@ impl Config {
     pub fn load() -> Result<Self> {
         let path = Self::config_path()?;
 
-        if path.exists() {
+        let mut config = if path.exists() {
             let content = fs::read_to_string(&path)
                 .with_context(|| format!("Failed to read config from {:?}", path))?;
-            let config: Config = serde_json::from_str(&content)
-                .with_context(|| "Failed to parse config JSON")?;
-            Ok(config)
+            serde_json::from_str(&content)
+                .with_context(|| "Failed to parse config JSON")?
         } else {
-            // Create default config and save it
             let config = Config::default();
             config.save()?;
-            Ok(config)
+            config
+        };
+
+        if config.interpolation.auto_detect_fps {
+            let detected = detect_system_refresh_rate();
+            log::info!("Auto-detected display refresh rate: {}Hz", detected);
+            config.interpolation.target_fps = detected;
         }
+
+        Ok(config)
     }
 
     /// Save config to file
