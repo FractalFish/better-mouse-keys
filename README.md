@@ -20,7 +20,7 @@ Smooth, configurable mouse keys for Windows with interpolated movement and multi
 
 ### From Release
 
-Download the latest binary from the [Releases](https://github.com/FractalFish/better-mouse-keys/releases) page and run `better-mouse-keys.exe`.
+Download the latest binary from the [Releases](https://github.com/fractalfish/better-mouse-keys/releases) page and run `better-mouse-keys.exe`.
 
 ### From Source
 
@@ -32,7 +32,7 @@ Prerequisites:
 - The GNU Rust toolchain: `rustup toolchain install stable-x86_64-pc-windows-gnu`
 
 ```bash
-git clone https://github.com/FractalFish/better-mouse-keys.git
+git clone https://github.com/fractalfish/better-mouse-keys.git
 cd better-mouse-keys
 cargo +stable-x86_64-pc-windows-gnu build --release
 # Binary at target/release/better-mouse-keys.exe
