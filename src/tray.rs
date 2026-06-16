@@ -9,7 +9,7 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 #[derive(Debug, Clone, PartialEq)]
 pub enum TrayAction {
     Toggle,
-    OpenConfig,
+    Settings,
     ReloadConfig,
     Exit,
 }
@@ -31,13 +31,13 @@ pub fn create_tray(enabled: bool) -> Result<(TrayIcon, std_mpsc::Receiver<TrayAc
         true,
         None,
     );
-    let config_item = MenuItem::with_id("config", "Open Config...", true, None);
+    let settings_item = MenuItem::with_id("settings", "Settings...", true, None);
     let reload_item = MenuItem::with_id("reload", "Reload Config", true, None);
     let exit_item = MenuItem::with_id("exit", "Exit", true, None);
 
     menu.append(&toggle_item)?;
     menu.append(&PredefinedMenuItem::separator())?;
-    menu.append(&config_item)?;
+    menu.append(&settings_item)?;
     menu.append(&reload_item)?;
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&exit_item)?;
@@ -63,7 +63,7 @@ pub fn create_tray(enabled: bool) -> Result<(TrayIcon, std_mpsc::Receiver<TrayAc
             if let Ok(event) = MenuEvent::receiver().recv() {
                 let action = match event.id.0.as_str() {
                     "toggle" => TrayAction::Toggle,
-                    "config" => TrayAction::OpenConfig,
+                    "settings" => TrayAction::Settings,
                     "reload" => TrayAction::ReloadConfig,
                     "exit" => TrayAction::Exit,
                     _ => continue,

@@ -1,28 +1,28 @@
+#![windows_subsystem = "windows"]  // no console window; runs from the system tray
+
 //! Better Mouse Keys - Smooth, configurable mouse control via keyboard
-//!
-//! Features:
-//! - Smooth interpolated movement (no jerky pixel-by-pixel)
-//! - Multi-key direction combining for any angle
-//! - Configurable speed with Shift (fast), Ctrl (slow) modifiers
-//! - All keys configurable via JSON config file
 
 mod config;
 mod input;
 mod movement;
+mod settings_ui;
 mod tray;
 
-use crate::config::{key_name_to_vk, Config};
+use crate::config::Config;
 use crate::input::{
-    collect_bound_keys, collect_action_keys, set_bound_keys, set_action_keys, set_mode_enabled, uninstall_hook,
+    collect_bound_keys, collect_action_combos, collect_toggle_combo,
+    set_bound_keys, set_action_combos, set_toggle_combo,
+    set_mode_enabled, uninstall_hook, is_key_held,
     InputEvent, MouseButton,
 };
 use crate::movement::MovementState;
+use crate::settings_ui::open_settings_window;
 use crate::tray::{create_tray, update_tray_state, TrayAction};
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use std::sync::mpsc as std_mpsc;
+use std::sync::mpsc;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
 };
@@ -32,7 +32,6 @@ struct AppState {
     config: Config,
     enabled: bool,
     movement: MovementState,
-    is_dragging: bool,
     last_update: Instant,
     // Track which mouse buttons are held via keyboard
     left_held: bool,
@@ -46,7 +45,6 @@ impl AppState {
             enabled: config.start_enabled,
             config,
             movement: MovementState::new(),
-            is_dragging: false,
             last_update: Instant::now(),
             left_held: false,
             right_held: false,
@@ -70,21 +68,26 @@ fn main() -> Result<()> {
     // Load config
     let config = Config::load()?;
     log::info!("Config loaded from {:?}", Config::config_path()?);
+    {
+        let t = &config.keys.toggle_mode;
+        log::info!("Toggle: combo={:?} enabled={} vk_codes={:?}", t.combo, t.enabled, t.vk_codes());
+        log::info!("Move-up bindings: {:?}", config.keys.move_up.iter().map(|b| (&b.combo, b.enabled, b.vk_codes())).collect::<Vec<_>>());
+    }
 
     // Set up bound keys for the hook
     let bound_keys = collect_bound_keys(&config);
-    let action_keys = collect_action_keys(&config);
-    log::info!("Bound {} keys, {} action keys", bound_keys.len(), action_keys.len());
-    
-    // Log click key mappings for debugging
-    log::info!("Click key bindings:");
-    log::info!("  left_click: '{}' -> {:?}", config.keys.left_click, key_name_to_vk(&config.keys.left_click));
-    log::info!("  right_click: '{}' -> {:?}", config.keys.right_click, key_name_to_vk(&config.keys.right_click));
-    log::info!("  drag_toggle: '{}' -> {:?}", config.keys.drag_toggle, key_name_to_vk(&config.keys.drag_toggle));
-    log::info!("Action keys in set: {:?}", action_keys.iter().map(|vk| format!("0x{:X}", vk)).collect::<Vec<_>>());
-    
+    let action_combos = collect_action_combos(&config);
+    {
+        let mut sorted_vks: Vec<u32> = bound_keys.iter().copied().collect();
+        sorted_vks.sort_unstable();
+        log::info!("Bound {} VKs: {:?}", bound_keys.len(),
+            sorted_vks.iter().map(|v| format!("0x{:02X}", v)).collect::<Vec<_>>());
+        log::info!("Action combos ({}): {:?}", action_combos.len(),
+            action_combos.iter().map(|(t, r)| (format!("0x{:02X}", t), r.iter().map(|v| format!("0x{:02X}", v)).collect::<Vec<_>>())).collect::<Vec<_>>());
+    }
     set_bound_keys(bound_keys);
-    set_action_keys(action_keys);
+    set_action_combos(action_combos);
+    set_toggle_combo(collect_toggle_combo(&config));
 
     // Create app state
     let state = Arc::new(Mutex::new(AppState::new(config)));
@@ -101,21 +104,18 @@ fn main() -> Result<()> {
     log::info!("System tray created");
 
     // Create channel for input events
-    let (input_tx, input_rx) = std_mpsc::channel();
+    let (input_tx, input_rx) = mpsc::channel();
+
+    // Channel for settings window to push updated configs back
+    let (settings_tx, settings_rx) = mpsc::channel::<Config>();
 
     // Install keyboard hook (must be on thread with message pump - main thread)
-    install_hook_std(input_tx)?;
+    input::install_hook(input_tx)?;
     log::info!("Keyboard hook installed");
 
-    // Log toggle hotkey
     {
         let s = state.lock().unwrap();
-        let toggle_key = &s.config.keys.toggle_mode;
-        log::info!(
-            "Toggle hotkey: {:?}+{:?}",
-            toggle_key.modifiers,
-            toggle_key.key
-        );
+        log::info!("Toggle hotkey: {}", s.config.keys.toggle_mode.combo);
     }
 
     // Running flag
@@ -127,10 +127,6 @@ fn main() -> Result<()> {
     let movement_thread = std::thread::spawn(move || {
         movement_loop(state_clone, running_clone);
     });
-
-    // Track toggle hotkey state
-    let mut toggle_modifiers_held = false;
-    let mut last_toggle_check = Instant::now();
 
     log::info!("Entering main loop (message pump)");
 
@@ -145,51 +141,27 @@ fn main() -> Result<()> {
             }
         }
 
-        // Check toggle hotkey periodically
-        let now = Instant::now();
-        if now.duration_since(last_toggle_check) > Duration::from_millis(50) {
-            last_toggle_check = now;
-            
-            let mut s = state.lock().unwrap();
-            if check_toggle_hotkey(&s.config, &mut toggle_modifiers_held) {
-                s.enabled = !s.enabled;
-                set_mode_enabled(s.enabled);
-                let _ = update_tray_state(&tray, s.enabled);
-                log::info!(
-                    "Mouse keys mode {}",
-                    if s.enabled { "enabled" } else { "disabled" }
-                );
-
-                if !s.enabled {
-                    s.movement.clear();
-                }
-            }
-        }
-
         // Handle tray menu actions
         while let Ok(action) = tray_rx.try_recv() {
-            let mut s = state.lock().unwrap();
             match action {
                 TrayAction::Toggle => {
+                    let mut s = state.lock().unwrap();
                     s.enabled = !s.enabled;
                     set_mode_enabled(s.enabled);
                     let _ = update_tray_state(&tray, s.enabled);
-                    log::info!(
-                        "Mouse keys mode {}",
-                        if s.enabled { "enabled" } else { "disabled" }
-                    );
                 }
-                TrayAction::OpenConfig => {
-                    let _ = Config::open_in_editor();
+                TrayAction::Settings => {
+                    let config = state.lock().unwrap().config.clone();
+                    open_settings_window(config, settings_tx.clone());
                 }
                 TrayAction::ReloadConfig => {
+                    let mut s = state.lock().unwrap();
                     if let Err(e) = s.reload_config() {
                         log::error!("Failed to reload config: {}", e);
                     } else {
-                        let bound_keys = collect_bound_keys(&s.config);
-                        let action_keys = collect_action_keys(&s.config);
-                        set_bound_keys(bound_keys);
-                        set_action_keys(action_keys);
+                        set_bound_keys(collect_bound_keys(&s.config));
+                        set_action_combos(collect_action_combos(&s.config));
+                        set_toggle_combo(collect_toggle_combo(&s.config));
                     }
                 }
                 TrayAction::Exit => {
@@ -198,11 +170,34 @@ fn main() -> Result<()> {
             }
         }
 
+        // Apply config pushed from settings window
+        while let Ok(new_config) = settings_rx.try_recv() {
+            let mut s = state.lock().unwrap();
+            s.config = new_config;
+            set_bound_keys(collect_bound_keys(&s.config));
+            set_action_combos(collect_action_combos(&s.config));
+            set_toggle_combo(collect_toggle_combo(&s.config));
+        }
+
         // Process input events from keyboard hook
         while let Ok(event) = input_rx.try_recv() {
+            log::info!("[INPUT] received {:?}", event);
             let mut s = state.lock().unwrap();
-            if s.enabled {
-                handle_input_event(&mut s, event);
+            match event {
+                // Toggle must work regardless of current mode, so it is handled
+                // before (outside) the enabled gate.
+                InputEvent::ToggleMode => {
+                    s.enabled = !s.enabled;
+                    set_mode_enabled(s.enabled);
+                    let _ = update_tray_state(&tray, s.enabled);
+                    log::info!("[TOGGLE] main handled — mouse keys mode {}",
+                        if s.enabled { "enabled" } else { "disabled" });
+                    if !s.enabled {
+                        s.movement.clear();
+                    }
+                }
+                _ if s.enabled => handle_input_event(&mut s, event),
+                _ => log::info!("[INPUT] dropped — mode disabled"),
             }
         }
 
@@ -251,49 +246,6 @@ fn movement_loop(state: Arc<Mutex<AppState>>, running: Arc<AtomicBool>) {
     }
 }
 
-/// Install keyboard hook using std channel instead of tokio
-fn install_hook_std(sender: std_mpsc::Sender<InputEvent>) -> Result<()> {
-    // Convert std sender to the format our input module expects
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    
-    // Spawn a thread to forward events
-    std::thread::spawn(move || {
-        while let Some(event) = rx.blocking_recv() {
-            if sender.send(event).is_err() {
-                break;
-            }
-        }
-    });
-    
-    input::install_hook(tx)
-}
-
-/// Check if the toggle hotkey is pressed
-fn check_toggle_hotkey(config: &Config, prev_modifiers_held: &mut bool) -> bool {
-    let toggle = &config.keys.toggle_mode;
-
-    // Check if all modifier keys are held
-    let modifiers_held = toggle.modifiers.iter().all(|m| {
-        if let Some(vk) = key_name_to_vk(m) {
-            input::is_modifier_held(vk)
-        } else {
-            false
-        }
-    });
-
-    // Check if main key is pressed
-    let main_key_pressed = if let Some(vk) = key_name_to_vk(&toggle.key) {
-        input::is_modifier_held(vk)
-    } else {
-        false
-    };
-
-    // Detect rising edge (key just pressed while modifiers held)
-    let triggered = modifiers_held && main_key_pressed && !*prev_modifiers_held;
-    *prev_modifiers_held = modifiers_held && main_key_pressed;
-
-    triggered
-}
 
 /// Handle an input event
 fn handle_input_event(state: &mut AppState, event: InputEvent) {
@@ -309,120 +261,69 @@ fn handle_input_event(state: &mut AppState, event: InputEvent) {
             // Handle release of click keys
             handle_action_key_up(state, vk);
         }
+        // Handled before the enabled gate in the main loop; never reaches here.
+        InputEvent::ToggleMode => {}
     }
 }
 
-/// Handle action key presses (clicks use press-and-hold, not repeated clicks)
-fn handle_action_key_down(state: &mut AppState, vk: u32) {
-    let config = &state.config;
+/// Returns true if the binding's trigger VK matches `vk` and all required keys are held
+fn binding_triggered(vk: u32, b: &crate::config::Binding) -> bool {
+    if !b.is_active() { return false; }
+    let vks = b.vk_codes();
+    if vks.is_empty() { return false; }
+    *vks.last().unwrap() == vk
+        && vks[..vks.len() - 1].iter().all(|&rv| is_key_held(rv))
+}
 
-    // Left click - press down (ignore key repeat if already held)
-    if key_name_to_vk(&config.keys.left_click) == Some(vk) {
+fn handle_action_key_down(state: &mut AppState, vk: u32) {
+    let k = &state.config.keys;
+
+    if binding_triggered(vk, &k.left_click) {
         if !state.left_held {
-            log::info!("Left mouse down (vk: 0x{:X})", vk);
             input::mouse_down(MouseButton::Left);
             state.left_held = true;
         }
         return;
     }
-
-    // Right click - press down
-    if key_name_to_vk(&config.keys.right_click) == Some(vk) {
+    if binding_triggered(vk, &k.right_click) {
         if !state.right_held {
-            log::info!("Right mouse down (vk: 0x{:X})", vk);
             input::mouse_down(MouseButton::Right);
             state.right_held = true;
         }
         return;
     }
-
-    // Middle click - press down
-    if key_name_to_vk(&config.keys.middle_click) == Some(vk) {
+    if binding_triggered(vk, &k.middle_click) {
         if !state.middle_held {
-            log::info!("Middle mouse down (vk: 0x{:X})", vk);
             input::mouse_down(MouseButton::Middle);
             state.middle_held = true;
         }
         return;
     }
-
-    // Double click - still fires immediately (no hold semantics)
-    if key_name_to_vk(&config.keys.double_click) == Some(vk) {
-        log::info!("Double click triggered (vk: 0x{:X})", vk);
+    if binding_triggered(vk, &k.double_click) {
         input::mouse_double_click(MouseButton::Left);
         return;
     }
-
-    // Drag toggle - toggles drag state
-    if key_name_to_vk(&config.keys.drag_toggle) == Some(vk) {
-        if state.is_dragging {
-            input::mouse_up(MouseButton::Left);
-            state.is_dragging = false;
-            log::info!("Drag ended (vk: 0x{:X})", vk);
-        } else {
-            input::mouse_down(MouseButton::Left);
-            state.is_dragging = true;
-            log::info!("Drag started (vk: 0x{:X})", vk);
-        }
-        return;
-    }
-
-    // Scroll up
-    if key_name_to_vk(&config.keys.scroll_up) == Some(vk) {
-        input::mouse_scroll(120, false);
-        return;
-    }
-
-    // Scroll down
-    if key_name_to_vk(&config.keys.scroll_down) == Some(vk) {
-        input::mouse_scroll(-120, false);
-        return;
-    }
-
-    // Scroll left
-    if key_name_to_vk(&config.keys.scroll_left) == Some(vk) {
-        input::mouse_scroll(-120, true);
-        return;
-    }
-
-    // Scroll right
-    if key_name_to_vk(&config.keys.scroll_right) == Some(vk) {
-        input::mouse_scroll(120, true);
-        return;
-    }
+    if binding_triggered(vk, &k.scroll_up)    { input::mouse_scroll( 120, false); return; }
+    if binding_triggered(vk, &k.scroll_down)  { input::mouse_scroll(-120, false); return; }
+    if binding_triggered(vk, &k.scroll_left)  { input::mouse_scroll(-120, true);  return; }
+    if binding_triggered(vk, &k.scroll_right) { input::mouse_scroll( 120, true);  return; }
 }
 
-/// Handle action key releases (complete the click on release)
 fn handle_action_key_up(state: &mut AppState, vk: u32) {
-    let config = &state.config;
+    let k = &state.config.keys;
 
-    // Left click release
-    if key_name_to_vk(&config.keys.left_click) == Some(vk) {
-        if state.left_held {
-            log::info!("Left mouse up (vk: 0x{:X})", vk);
-            input::mouse_up(MouseButton::Left);
-            state.left_held = false;
-        }
+    if binding_triggered(vk, &k.left_click) && state.left_held {
+        input::mouse_up(MouseButton::Left);
+        state.left_held = false;
         return;
     }
-
-    // Right click release
-    if key_name_to_vk(&config.keys.right_click) == Some(vk) {
-        if state.right_held {
-            log::info!("Right mouse up (vk: 0x{:X})", vk);
-            input::mouse_up(MouseButton::Right);
-            state.right_held = false;
-        }
+    if binding_triggered(vk, &k.right_click) && state.right_held {
+        input::mouse_up(MouseButton::Right);
+        state.right_held = false;
         return;
     }
-
-    // Middle click release
-    if key_name_to_vk(&config.keys.middle_click) == Some(vk) {
-        if state.middle_held {
-            log::info!("Middle mouse up (vk: 0x{:X})", vk);
-            input::mouse_up(MouseButton::Middle);
-            state.middle_held = false;
-        }
-        return;
+    if binding_triggered(vk, &k.middle_click) && state.middle_held {
+        input::mouse_up(MouseButton::Middle);
+        state.middle_held = false;
     }
 }

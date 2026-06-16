@@ -31,22 +31,31 @@ fn default_true() -> bool {
 /// Virtual key code type (Windows VK codes)
 pub type VkCode = u32;
 
-/// Key combination for hotkeys
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
-pub struct KeyCombo {
-    /// Main key (VK code or key name)
-    pub key: String,
-    /// Modifier keys required
+/// A key binding — single key or combo like "Ctrl+Space" or "1+2".
+/// The last key in the combo is the trigger; all others must be held simultaneously.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Binding {
+    /// "+"-joined key names, modifiers first. Empty = unbound.
     #[serde(default)]
-    pub modifiers: Vec<String>,
+    pub combo: String,
+    /// Whether this binding is currently active
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
-impl Default for KeyCombo {
-    fn default() -> Self {
-        Self {
-            key: String::new(),
-            modifiers: Vec::new(),
-        }
+impl Binding {
+    pub fn new(combo: impl Into<String>) -> Self {
+        Self { combo: combo.into(), enabled: true }
+    }
+    pub fn is_active(&self) -> bool {
+        self.enabled && !self.combo.is_empty()
+    }
+    pub fn key_names(&self) -> Vec<&str> {
+        if self.combo.is_empty() { return vec![]; }
+        self.combo.split('+').map(str::trim).collect()
+    }
+    pub fn vk_codes(&self) -> Vec<VkCode> {
+        self.key_names().iter().filter_map(|k| key_name_to_vk(k)).collect()
     }
 }
 
@@ -59,11 +68,23 @@ pub struct SpeedSettings {
     pub fast_multiplier: f64,
     /// Multiplier when holding slow modifier (default: Ctrl)
     pub slow_multiplier: f64,
-    /// Acceleration curve (1.0 = linear, >1 = ease-in, <1 = ease-out)
+    /// Acceleration curve exponent (1.0 = linear, >1 = ease-in)
     pub acceleration_curve: f64,
     /// Time to reach max speed in milliseconds
     pub acceleration_time_ms: u64,
+    /// Deceleration curve exponent (1.0 = linear, >1 = ease-in)
+    #[serde(default = "default_decel_curve")]
+    pub deceleration_curve: f64,
+    /// Time to stop after releasing keys in milliseconds
+    #[serde(default = "default_decel_time")]
+    pub deceleration_time_ms: u64,
+    /// Fraction of base speed to start from (0.0 = from rest, 0.5 = half speed instantly)
+    #[serde(default)]
+    pub min_speed_fraction: f64,
 }
+
+fn default_decel_curve() -> f64 { 2.0 }
+fn default_decel_time() -> u64 { 200 }
 
 impl Default for SpeedSettings {
     fn default() -> Self {
@@ -73,6 +94,9 @@ impl Default for SpeedSettings {
             slow_multiplier: 0.2,
             acceleration_curve: 2.0,
             acceleration_time_ms: 300,
+            deceleration_curve: 2.0,
+            deceleration_time_ms: 200,
+            min_speed_fraction: 0.0,
         }
     }
 }
@@ -105,72 +129,53 @@ impl Default for InterpolationSettings {
 /// Key bindings for all actions
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeyBindings {
-    /// Hotkey to toggle mouse keys mode on/off
-    pub toggle_mode: KeyCombo,
+    pub toggle_mode: Binding,
 
-    /// Movement keys (arrow keys by default)
-    pub move_up: Vec<String>,
-    pub move_down: Vec<String>,
-    pub move_left: Vec<String>,
-    pub move_right: Vec<String>,
-    pub move_up_left: Vec<String>,
-    pub move_up_right: Vec<String>,
-    pub move_down_left: Vec<String>,
-    pub move_down_right: Vec<String>,
+    pub move_up: Vec<Binding>,
+    pub move_down: Vec<Binding>,
+    pub move_left: Vec<Binding>,
+    pub move_right: Vec<Binding>,
+    pub move_up_left: Vec<Binding>,
+    pub move_up_right: Vec<Binding>,
+    pub move_down_left: Vec<Binding>,
+    pub move_down_right: Vec<Binding>,
 
-    /// Modifier keys for speed
-    pub fast_modifier: String,
-    pub slow_modifier: String,
+    pub fast_modifier: Binding,
+    pub slow_modifier: Binding,
 
-    /// Click actions
-    pub left_click: String,
-    pub right_click: String,
-    pub middle_click: String,
-    pub double_click: String,
-    pub drag_toggle: String,
+    pub left_click: Binding,
+    pub right_click: Binding,
+    pub middle_click: Binding,
+    pub double_click: Binding,
 
-    /// Scroll actions
-    pub scroll_up: String,
-    pub scroll_down: String,
-    pub scroll_left: String,
-    pub scroll_right: String,
+    pub scroll_up: Binding,
+    pub scroll_down: Binding,
+    pub scroll_left: Binding,
+    pub scroll_right: Binding,
 }
 
 impl Default for KeyBindings {
     fn default() -> Self {
         Self {
-            // Ctrl+Alt+M to toggle
-            toggle_mode: KeyCombo {
-                key: "M".to_string(),
-                modifiers: vec!["Ctrl".to_string(), "Alt".to_string()],
-            },
-
-            // Arrow key movement (combine keys for diagonals)
-            move_up: vec!["Up".to_string()],
-            move_down: vec!["Down".to_string()],
-            move_left: vec!["Left".to_string()],
-            move_right: vec!["Right".to_string()],
-            move_up_left: vec![],    // Use Up+Left together
-            move_up_right: vec![],   // Use Up+Right together
-            move_down_left: vec![],  // Use Down+Left together
-            move_down_right: vec![], // Use Down+Right together
-
-            // Modifiers
-            fast_modifier: "Shift".to_string(),
-            slow_modifier: "Ctrl".to_string(),
-
-            // Clicks - using Space/Enter for common actions
-            left_click: "Space".to_string(),
-            right_click: "Enter".to_string(),
-            middle_click: "".to_string(),       // Unbound
-            double_click: "".to_string(),       // Unbound
-            drag_toggle: "D".to_string(),
-
-            // Scroll - Page keys
-            scroll_up: "PageUp".to_string(),
-            scroll_down: "PageDown".to_string(),
-            scroll_left: "".to_string(),
-            scroll_right: "".to_string(),
+            toggle_mode: Binding::new("Ctrl+Alt+M"),
+            move_up: vec![Binding::new("Up")],
+            move_down: vec![Binding::new("Down")],
+            move_left: vec![Binding::new("Left")],
+            move_right: vec![Binding::new("Right")],
+            move_up_left: vec![],
+            move_up_right: vec![],
+            move_down_left: vec![],
+            move_down_right: vec![],
+            fast_modifier: Binding::new("Shift"),
+            slow_modifier: Binding::new("Ctrl"),
+            left_click: Binding::new("Space"),
+            right_click: Binding::new("Enter"),
+            middle_click: Binding::default(),
+            double_click: Binding::default(),
+            scroll_up: Binding::new("PageUp"),
+            scroll_down: Binding::new("PageDown"),
+            scroll_left: Binding::default(),
+            scroll_right: Binding::default(),
         }
     }
 }
@@ -227,8 +232,15 @@ impl Config {
         let mut config = if path.exists() {
             let content = fs::read_to_string(&path)
                 .with_context(|| format!("Failed to read config from {:?}", path))?;
-            serde_json::from_str(&content)
-                .with_context(|| "Failed to parse config JSON")?
+            match serde_json::from_str::<Config>(&content) {
+                Ok(c) => c,
+                Err(e) => {
+                    log::warn!("Config parse failed ({}), resetting to defaults", e);
+                    let default = Config::default();
+                    let _ = default.save();
+                    default
+                }
+            }
         } else {
             let config = Config::default();
             config.save()?;
@@ -258,24 +270,6 @@ impl Config {
             .context("Failed to serialize config")?;
         fs::write(&path, content)
             .with_context(|| format!("Failed to write config to {:?}", path))?;
-
-        Ok(())
-    }
-
-    /// Open config file in default editor
-    pub fn open_in_editor() -> Result<()> {
-        let path = Self::config_path()?;
-        
-        // Ensure config exists
-        if !path.exists() {
-            Config::default().save()?;
-        }
-
-        // Open with default app on Windows
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", path.to_str().unwrap()])
-            .spawn()
-            .context("Failed to open config in editor")?;
 
         Ok(())
     }
@@ -343,29 +337,23 @@ pub fn key_name_to_vk(name: &str) -> Option<VkCode> {
     map.get(name_lower.as_str()).copied()
 }
 
-/// Convert VK code to key name
-pub fn vk_to_key_name(vk: VkCode) -> Option<&'static str> {
-    match vk {
-        0x41 => Some("A"), 0x42 => Some("B"), 0x43 => Some("C"), 0x44 => Some("D"),
-        0x45 => Some("E"), 0x46 => Some("F"), 0x47 => Some("G"), 0x48 => Some("H"),
-        0x49 => Some("I"), 0x4A => Some("J"), 0x4B => Some("K"), 0x4C => Some("L"),
-        0x4D => Some("M"), 0x4E => Some("N"), 0x4F => Some("O"), 0x50 => Some("P"),
-        0x51 => Some("Q"), 0x52 => Some("R"), 0x53 => Some("S"), 0x54 => Some("T"),
-        0x55 => Some("U"), 0x56 => Some("V"), 0x57 => Some("W"), 0x58 => Some("X"),
-        0x59 => Some("Y"), 0x5A => Some("Z"),
-        
-        0x60 => Some("Numpad0"), 0x61 => Some("Numpad1"), 0x62 => Some("Numpad2"),
-        0x63 => Some("Numpad3"), 0x64 => Some("Numpad4"), 0x65 => Some("Numpad5"),
-        0x66 => Some("Numpad6"), 0x67 => Some("Numpad7"), 0x68 => Some("Numpad8"),
-        0x69 => Some("Numpad9"),
-        0x6A => Some("NumpadMultiply"), 0x6B => Some("NumpadAdd"),
-        0x6D => Some("NumpadSubtract"), 0x6E => Some("NumpadDecimal"),
-        0x6F => Some("NumpadDivide"),
-        
-        0x25 => Some("Left"), 0x26 => Some("Up"), 0x27 => Some("Right"), 0x28 => Some("Down"),
-        
-        0x10 => Some("Shift"), 0x11 => Some("Ctrl"), 0x12 => Some("Alt"),
-        
-        _ => None,
+/// Build a canonical combo string: Ctrl → Shift → Alt → Win → other keys in given order
+pub fn canonical_combo(keys: &[String]) -> String {
+    const MOD_ORDER: &[&str] = &["Ctrl", "Shift", "Alt", "Win"];
+    let mut mods: Vec<(usize, &String)> = Vec::new();
+    let mut others: Vec<&String> = Vec::new();
+    for k in keys {
+        let lower = k.to_lowercase();
+        if let Some(pos) = MOD_ORDER.iter().position(|m| m.to_lowercase() == lower) {
+            mods.push((pos, k));
+        } else {
+            others.push(k);
+        }
     }
+    mods.sort_by_key(|(pos, _)| *pos);
+    mods.iter().map(|(_, k)| k.as_str())
+        .chain(others.iter().map(|k| k.as_str()))
+        .collect::<Vec<_>>()
+        .join("+")
 }
+

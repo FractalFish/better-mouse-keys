@@ -11,7 +11,7 @@ Smooth, configurable mouse keys for Windows with interpolated movement and multi
 - **Multi-key direction combining** - Press multiple arrow keys to move diagonally, or use dedicated diagonal keys for 8-directional movement
 - **Configurable speed modifiers** - Hold Shift for fast movement, Ctrl for slow/precise control
 - **Configurable keybindings** - All keys rebindable via JSON config file
-- **Click actions** - Left, right, middle click; double-click; drag toggle
+- **Click actions** - Left, right, middle click and double-click (hold the click key to drag)
 - **Scroll support** - Vertical and horizontal scrolling via keybinds
 - **System tray** - Toggle mode, open config, reload config, or exit from tray menu
 - **Auto-detect refresh rate** - Optimizes interpolation to your display's refresh rate
@@ -24,12 +24,21 @@ Download the latest binary from the [Releases](https://github.com/FractalFish/be
 
 ### From Source
 
+This project builds with the **GNU (mingw-w64) toolchain** — no Visual Studio / MSVC required.
+
+Prerequisites:
+
+- [mingw-w64 GCC](https://www.msys2.org/) on `PATH` (e.g. `C:\msys64\mingw64\bin`)
+- The GNU Rust toolchain: `rustup toolchain install stable-x86_64-pc-windows-gnu`
+
 ```bash
 git clone https://github.com/FractalFish/better-mouse-keys.git
 cd better-mouse-keys
-cargo build --release
+cargo +stable-x86_64-pc-windows-gnu build --release
 # Binary at target/release/better-mouse-keys.exe
 ```
+
+> The included `mise.toml` pins the GNU toolchain automatically if you use [mise](https://mise.jdx.dev/).
 
 ## Usage
 
@@ -37,7 +46,7 @@ cargo build --release
 2. Press **Ctrl+Alt+M** to toggle mouse keys mode on/off
 3. Use **Arrow keys** to move the mouse
 4. Press **Space** for left click, **Enter** for right click
-5. Press **D** to toggle drag mode (hold left mouse button)
+5. To drag, hold the left-click key while moving — the button stays down until you release the key
 
 ### Speed Modifiers
 
@@ -62,7 +71,6 @@ cargo build --release
 | Slow Mode | Ctrl (hold) |
 | Left Click | Space |
 | Right Click | Enter |
-| Drag Toggle | D |
 | Scroll Up | PageUp |
 | Scroll Down | PageDown |
 
@@ -74,6 +82,11 @@ The app auto-creates a default config on first run.
 
 ### Config Structure
 
+Each binding is an object with a `combo` (a `+`-joined key list; the last key is
+the trigger, any others must be held with it) and an `enabled` flag. An empty
+`combo` or `enabled: false` disables that action. Movement actions take a list of
+bindings so you can assign several keys to one direction.
+
 ```json
 {
   "start_enabled": false,
@@ -82,24 +95,29 @@ The app auto-creates a default config on first run.
     "fast_multiplier": 3.0,
     "slow_multiplier": 0.2,
     "acceleration_curve": 2.0,
-    "acceleration_time_ms": 300
+    "acceleration_time_ms": 300,
+    "deceleration_curve": 2.0,
+    "deceleration_time_ms": 200,
+    "min_speed_fraction": 0.0
   },
   "interpolation": {
+    "auto_detect_fps": true,
     "target_fps": 60,
     "easing_function": "smooth_step",
     "direction_smoothing": 0.3
   },
   "keys": {
-    "toggle_mode": { "key": "M", "modifiers": ["Ctrl", "Alt"] },
-    "move_up": ["Up"],
-    "move_down": ["Down"],
-    "move_left": ["Left"],
-    "move_right": ["Right"],
-    "left_click": "Space",
-    "right_click": "Enter",
-    "drag_toggle": "D",
-    "scroll_up": "PageUp",
-    "scroll_down": "PageDown"
+    "toggle_mode": { "combo": "Ctrl+Alt+M", "enabled": true },
+    "move_up": [ { "combo": "Up", "enabled": true } ],
+    "move_down": [ { "combo": "Down", "enabled": true } ],
+    "move_left": [ { "combo": "Left", "enabled": true } ],
+    "move_right": [ { "combo": "Right", "enabled": true } ],
+    "fast_modifier": { "combo": "Shift", "enabled": true },
+    "slow_modifier": { "combo": "Ctrl", "enabled": true },
+    "left_click": { "combo": "Space", "enabled": true },
+    "right_click": { "combo": "Enter", "enabled": true },
+    "scroll_up": { "combo": "PageUp", "enabled": true },
+    "scroll_down": { "combo": "PageDown", "enabled": true }
   },
   "show_notifications": true,
   "play_sounds": false

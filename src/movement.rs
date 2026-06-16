@@ -1,13 +1,18 @@
 //! Movement system - smooth interpolated mouse movement with multi-key direction combining
 
-use crate::config::{key_name_to_vk, Config, VkCode};
-use crate::input::is_modifier_held;
-use std::time::{Duration, Instant};
+use crate::config::{Binding, Config, VkCode};
+use std::time::Instant;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
-/// Check if a key is currently pressed (polling approach - no missed events)
+/// Check if a key is currently pressed.
+///
+/// Bound movement keys are suppressed by the keyboard hook, and a suppressed key
+/// is not reported by `GetAsyncKeyState`, so we consult the hook's own held-key
+/// tracking first. Modifiers (Shift/Ctrl) are not suppressed and pass through, so
+/// `GetAsyncKeyState` still covers those.
 fn is_key_pressed(vk: VkCode) -> bool {
-    unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
+    crate::input::is_pressed(vk)
+        || unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
 }
 
 /// Direction vector from held keys
@@ -65,15 +70,12 @@ impl Direction {
 
 /// Movement state machine (uses polling - no event tracking needed)
 pub struct MovementState {
-    /// Current velocity (smoothed)
     pub current_velocity: Direction,
-    /// Target direction from keys
     pub target_direction: Direction,
-    /// Acceleration progress (0.0 to 1.0)
     pub accel_progress: f64,
-    /// When acceleration started
     pub accel_start: Option<Instant>,
-    /// Accumulated sub-pixel movement
+    /// (when decel started, progress at that moment)
+    pub decel_start: Option<(Instant, f64)>,
     pub accumulated_x: f64,
     pub accumulated_y: f64,
 }
@@ -85,6 +87,7 @@ impl Default for MovementState {
             target_direction: Direction::zero(),
             accel_progress: 0.0,
             accel_start: None,
+            decel_start: None,
             accumulated_x: 0.0,
             accumulated_y: 0.0,
         }
@@ -96,64 +99,42 @@ impl MovementState {
         Self::default()
     }
 
-    /// Calculate direction by polling currently pressed keys (no event tracking)
+    /// Calculate direction by polling currently pressed keys (combo-aware)
     pub fn calculate_direction(&self, config: &Config) -> Direction {
         let mut dir = Direction::zero();
 
-        // Helper to check if any key in a list is pressed
-        let any_pressed = |keys: &[String]| -> bool {
-            keys.iter().any(|name| {
-                key_name_to_vk(name).map(is_key_pressed).unwrap_or(false)
+        // A binding is active when ALL keys in its combo are held simultaneously
+        let binding_active = |bindings: &[Binding]| -> bool {
+            bindings.iter().any(|b| {
+                b.is_active() && b.vk_codes().iter().all(|&vk| is_key_pressed(vk))
             })
         };
 
-        // Poll each direction
-        if any_pressed(&config.keys.move_up) {
-            dir = dir.add(&Direction::new(0.0, -1.0));
-        }
-        if any_pressed(&config.keys.move_down) {
-            dir = dir.add(&Direction::new(0.0, 1.0));
-        }
-        if any_pressed(&config.keys.move_left) {
-            dir = dir.add(&Direction::new(-1.0, 0.0));
-        }
-        if any_pressed(&config.keys.move_right) {
-            dir = dir.add(&Direction::new(1.0, 0.0));
-        }
-        if any_pressed(&config.keys.move_up_left) {
-            dir = dir.add(&Direction::new(-1.0, -1.0));
-        }
-        if any_pressed(&config.keys.move_up_right) {
-            dir = dir.add(&Direction::new(1.0, -1.0));
-        }
-        if any_pressed(&config.keys.move_down_left) {
-            dir = dir.add(&Direction::new(-1.0, 1.0));
-        }
-        if any_pressed(&config.keys.move_down_right) {
-            dir = dir.add(&Direction::new(1.0, 1.0));
-        }
+        if binding_active(&config.keys.move_up)        { dir = dir.add(&Direction::new( 0.0, -1.0)); }
+        if binding_active(&config.keys.move_down)       { dir = dir.add(&Direction::new( 0.0,  1.0)); }
+        if binding_active(&config.keys.move_left)       { dir = dir.add(&Direction::new(-1.0,  0.0)); }
+        if binding_active(&config.keys.move_right)      { dir = dir.add(&Direction::new( 1.0,  0.0)); }
+        if binding_active(&config.keys.move_up_left)    { dir = dir.add(&Direction::new(-1.0, -1.0)); }
+        if binding_active(&config.keys.move_up_right)   { dir = dir.add(&Direction::new( 1.0, -1.0)); }
+        if binding_active(&config.keys.move_down_left)  { dir = dir.add(&Direction::new(-1.0,  1.0)); }
+        if binding_active(&config.keys.move_down_right) { dir = dir.add(&Direction::new( 1.0,  1.0)); }
 
         dir.normalized()
     }
 
-    /// Get the current speed multiplier based on modifiers
+    /// Get current speed multiplier from held fast/slow modifier bindings
     pub fn get_speed_multiplier(&self, config: &Config) -> f64 {
-        let fast_vk = key_name_to_vk(&config.keys.fast_modifier);
-        let slow_vk = key_name_to_vk(&config.keys.slow_modifier);
+        let all_held = |b: &Binding| -> bool {
+            b.is_active() && b.vk_codes().iter().all(|&vk| is_key_pressed(vk))
+        };
 
-        let fast_held = fast_vk.map(|vk| is_modifier_held(vk)).unwrap_or(false);
-        let slow_held = slow_vk.map(|vk| is_modifier_held(vk)).unwrap_or(false);
+        let fast_held = all_held(&config.keys.fast_modifier);
+        let slow_held = all_held(&config.keys.slow_modifier);
 
-        if fast_held && slow_held {
-            // Both held - use base speed
-            1.0
-        } else if fast_held {
-            config.speed.fast_multiplier
-        } else if slow_held {
-            config.speed.slow_multiplier
-        } else {
-            1.0
-        }
+        if fast_held && slow_held { 1.0 }
+        else if fast_held         { config.speed.fast_multiplier }
+        else if slow_held         { config.speed.slow_multiplier }
+        else                      { 1.0 }
     }
 
     /// Update movement state and return the movement delta
@@ -170,25 +151,37 @@ impl MovementState {
         
         self.target_direction = new_direction;
 
-        // Handle acceleration
+        // Handle acceleration / deceleration
         if !self.target_direction.is_zero() {
-            // Start or continue acceleration
+            // Acceleration phase — cancel any active deceleration
+            self.decel_start = None;
             if self.accel_start.is_none() {
                 self.accel_start = Some(Instant::now());
             }
 
             let elapsed = self.accel_start.unwrap().elapsed().as_millis() as f64;
             let accel_time = config.speed.acceleration_time_ms as f64;
-            let raw_progress = (elapsed / accel_time).min(1.0);
-
-            // Apply acceleration curve
-            self.accel_progress = apply_easing(raw_progress, config.speed.acceleration_curve);
+            let raw_progress = (elapsed / accel_time.max(1.0)).min(1.0);
+            let t = apply_easing(raw_progress, config.speed.acceleration_curve);
+            let min_frac = config.speed.min_speed_fraction.clamp(0.0, 1.0);
+            self.accel_progress = min_frac + (1.0 - min_frac) * t;
         } else {
-            // Decelerate quickly when no keys held
+            // Deceleration phase
             self.accel_start = None;
-            self.accel_progress *= 0.8; // Quick decay
-            if self.accel_progress < 0.01 {
-                self.accel_progress = 0.0;
+            if self.accel_progress > 0.001 {
+                if self.decel_start.is_none() {
+                    self.decel_start = Some((Instant::now(), self.accel_progress));
+                }
+                let (t0, start_p) = self.decel_start.unwrap();
+                let elapsed = t0.elapsed().as_millis() as f64;
+                let decel_time = config.speed.deceleration_time_ms as f64;
+                let raw = (elapsed / decel_time.max(1.0)).min(1.0);
+                let t = apply_easing(raw, config.speed.deceleration_curve);
+                self.accel_progress = start_p * (1.0 - t);
+                if self.accel_progress < 0.001 {
+                    self.accel_progress = 0.0;
+                    self.decel_start = None;
+                }
             }
         }
 
@@ -223,6 +216,7 @@ impl MovementState {
         self.target_direction = Direction::zero();
         self.accel_progress = 0.0;
         self.accel_start = None;
+        self.decel_start = None;
         self.accumulated_x = 0.0;
         self.accumulated_y = 0.0;
     }

@@ -25,9 +25,6 @@ serde_json = "1.0"
 # System tray
 tray-icon = "0.14"
 
-# Async runtime for smooth movement
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
-
 # Logging
 log = "0.4"
 env_logger = "0.11"
@@ -37,6 +34,10 @@ dirs = "5.0"
 
 # Error handling
 anyhow = "1.0"
+
+# Settings UI
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
+winit = "0.30"
 
 [build-dependencies]
 embed-resource = "2"
