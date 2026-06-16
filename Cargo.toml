@@ -3,7 +3,7 @@ name = "better-mouse-keys"
 version = "0.1.0"
 edition = "2021"
 description = "Smooth, configurable mouse keys for Windows with interpolated movement and multi-key direction combining"
-authors = ["fractalfish"]
+authors = ["FractalFish"]
 
 [dependencies]
 # Windows API bindings
