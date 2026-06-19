@@ -10,7 +10,8 @@ Smooth, configurable mouse keys for Windows with interpolated movement and multi
 - **Smooth interpolated movement** - No jerky pixel-by-pixel motion, uses sub-pixel accumulation for fluid cursor control
 - **Multi-key direction combining** - Press multiple arrow keys to move diagonally, or use dedicated diagonal keys for 8-directional movement
 - **Configurable speed modifiers** - Hold Shift for fast movement, Ctrl for slow/precise control
-- **Configurable keybindings** - All keys rebindable via JSON config file
+- **Settings UI** - A built-in window to rebind every key, tune speed/acceleration, and preview the speed curve — no manual file editing required
+- **Configurable keybindings** - Every key rebindable from the settings window or the JSON config file
 - **Click actions** - Left, right, middle click and double-click (hold the click key to drag)
 - **Scroll support** - Vertical and horizontal scrolling via keybinds
 - **System tray** - Toggle mode, open config, reload config, or exit from tray menu
@@ -47,6 +48,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release
 3. Use **Arrow keys** to move the mouse
 4. Press **Space** for left click, **Enter** for right click
 5. To drag, hold the left-click key while moving — the button stays down until you release the key
+6. Right-click the tray icon and choose **Settings...** to rebind keys and tune speed/acceleration in a GUI
 
 ### Speed Modifiers
 
@@ -138,14 +140,15 @@ bindings so you can assign several keys to one direction.
 
 ```
 src/
-├── main.rs      # App entry, message loop, state management
-├── config.rs    # Config loading/saving, key name to VK mapping
-├── input.rs     # Keyboard hook, mouse input via SendInput
-├── movement.rs # Movement state machine, direction calculation
-└── tray.rs     # System tray icon and menu
+├── main.rs        # App entry, message loop, state management
+├── config.rs      # Config loading/saving, key name to VK mapping
+├── input.rs       # Keyboard hook, mouse input via SendInput
+├── movement.rs    # Movement state machine, direction calculation
+├── settings_ui.rs # egui settings window (rebind keys, tune speed)
+└── tray.rs        # System tray icon and menu
 ```
 
-- **Movement**: Polls keys with `GetAsyncKeyState` for smooth, missed-event-free tracking
+- **Movement**: Reads held keys from the keyboard hook's tracking set (a key the hook suppresses is invisible to `GetAsyncKeyState`), falling back to `GetAsyncKeyState` for pass-through modifiers — smooth, missed-event-free tracking
 - **Actions**: Low-level keyboard hook intercepts clicks/scrolls and blocks them from other apps
 - **Smoothness**: Sub-pixel accumulation + interpolation at display refresh rate
 
