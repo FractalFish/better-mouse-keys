@@ -78,97 +78,85 @@ pub fn create_tray(enabled: bool) -> Result<(TrayIcon, std_mpsc::Receiver<TrayAc
     Ok((tray, rx))
 }
 
-/// Create tray icon (green when enabled, gray when disabled)
+/// Create the tray icon: a pointer-cursor glyph, green when enabled, gray when off.
 fn create_icon(enabled: bool) -> Result<Icon> {
-    // Create a simple 32x32 icon
-    let size = 32u32;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let size = 32usize;
+    let mut rgba = vec![0u8; size * size * 4];
 
-    let (r, g, b) = if enabled {
-        (0x4C, 0xAF, 0x50) // Green
+    let (fr, fg, fb) = if enabled {
+        (0x4C, 0xAF, 0x50) // Green — active
     } else {
-        (0x9E, 0x9E, 0x9E) // Gray
+        (0x9E, 0x9E, 0x9E) // Gray — inactive
+    };
+    let outline = (0x14u8, 0x16u8, 0x1Au8);
+
+    // Classic arrow-pointer outline in the 32×32 grid (tip at upper-left).
+    let arrow: [(f32, f32); 7] = [
+        (8.0, 4.0),   // tip
+        (8.0, 26.0),  // bottom of the left edge
+        (13.5, 20.5), // inner notch (left of the tail)
+        (17.5, 28.5), // tail bottom
+        (20.5, 27.0),
+        (16.5, 19.0), // inner notch (right of the tail)
+        (22.0, 18.5), // right shoulder
+    ];
+
+    // Even-odd ray-cast point-in-polygon test.
+    let inside = |px: f32, py: f32| -> bool {
+        let mut hit = false;
+        let mut j = arrow.len() - 1;
+        for i in 0..arrow.len() {
+            let (xi, yi) = arrow[i];
+            let (xj, yj) = arrow[j];
+            if ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi) {
+                hit = !hit;
+            }
+            j = i;
+        }
+        hit
     };
 
-    // Draw a circle
-    let center = size as f64 / 2.0;
-    let radius = center - 2.0;
-
+    // Interior mask (sampled at pixel centres).
+    let mut mask = vec![false; size * size];
     for y in 0..size {
         for x in 0..size {
-            let dx = x as f64 - center;
-            let dy = y as f64 - center;
-            let dist = (dx * dx + dy * dy).sqrt();
+            mask[y * size + x] = inside(x as f32 + 0.5, y as f32 + 0.5);
+        }
+    }
 
-            let idx = ((y * size + x) * 4) as usize;
-
-            if dist <= radius {
-                // Inside circle
-                rgba[idx] = r;
-                rgba[idx + 1] = g;
-                rgba[idx + 2] = b;
+    // Fill the interior; draw a 1px dark outline around it for contrast on any taskbar.
+    for y in 0..size {
+        for x in 0..size {
+            let idx = (y * size + x) * 4;
+            if mask[y * size + x] {
+                rgba[idx] = fr;
+                rgba[idx + 1] = fg;
+                rgba[idx + 2] = fb;
                 rgba[idx + 3] = 255;
-            } else if dist <= radius + 1.0 {
-                // Anti-aliased edge
-                let alpha = ((radius + 1.0 - dist) * 255.0) as u8;
-                rgba[idx] = r;
-                rgba[idx + 1] = g;
-                rgba[idx + 2] = b;
-                rgba[idx + 3] = alpha;
             } else {
-                // Outside - transparent
-                rgba[idx + 3] = 0;
+                let mut border = false;
+                for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        let nx = x as i32 + dx;
+                        let ny = y as i32 + dy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < size && (ny as usize) < size
+                            && mask[ny as usize * size + nx as usize]
+                        {
+                            border = true;
+                        }
+                    }
+                }
+                if border {
+                    rgba[idx] = outline.0;
+                    rgba[idx + 1] = outline.1;
+                    rgba[idx + 2] = outline.2;
+                    rgba[idx + 3] = 255;
+                }
             }
         }
     }
 
-    // Draw a small cursor shape in the center
-    let cursor_color = if enabled {
-        (0xFF, 0xFF, 0xFF) // White
-    } else {
-        (0x60, 0x60, 0x60) // Dark gray
-    };
-
-    // Draw arrow cursor shape in center
-    for y in 8..26 {
-        for x in 12..24 {
-            // Check if point is inside arrow (simplified)
-            let in_arrow = is_point_in_arrow(x, y);
-            if in_arrow {
-                let idx = ((y * size + x) * 4) as usize;
-                rgba[idx] = cursor_color.0;
-                rgba[idx + 1] = cursor_color.1;
-                rgba[idx + 2] = cursor_color.2;
-                rgba[idx + 3] = 255;
-            }
-        }
-    }
-
-    Icon::from_rgba(rgba, size, size).map_err(|e| anyhow::anyhow!("Failed to create icon: {}", e))
-}
-
-/// Check if a point is inside the cursor arrow shape
-fn is_point_in_arrow(x: u32, y: u32) -> bool {
-    let x = x as i32;
-    let y = y as i32;
-
-    // Main arrow body (triangle)
-    if x >= 14 && x <= 16 && y >= 10 && y <= 20 {
-        return true;
-    }
-    // Diagonal part
-    if y >= 10 && y <= 20 {
-        let max_x = 14 + (y - 10) / 3;
-        if x >= 14 && x <= max_x {
-            return true;
-        }
-    }
-    // Arrow point at bottom
-    if y >= 18 && y <= 22 && x >= 16 && x <= 20 {
-        return true;
-    }
-
-    false
+    Icon::from_rgba(rgba, size as u32, size as u32).map_err(|e| anyhow::anyhow!("Failed to create icon: {}", e))
 }
 
 /// Update tray icon and tooltip based on enabled state

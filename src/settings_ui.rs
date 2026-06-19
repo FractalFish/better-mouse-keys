@@ -75,9 +75,10 @@ pub fn open_settings_window(config: Config, reload_tx: mpsc::Sender<Config>) {
             let options = eframe::NativeOptions {
                 viewport: egui::ViewportBuilder::default()
                     .with_title("Better Mouse Keys — Settings")
-                    .with_inner_size([540.0, 780.0])
+                    .with_inner_size([560.0, 720.0])
+                    .with_min_inner_size([440.0, 480.0])
                     .with_resizable(true)
-                    .with_maximize_button(false),
+                    .with_maximize_button(true),
                 event_loop_builder: Some(Box::new(|builder| {
                     builder.with_any_thread(true);
                 })),
@@ -86,7 +87,10 @@ pub fn open_settings_window(config: Config, reload_tx: mpsc::Sender<Config>) {
             let _ = eframe::run_native(
                 "Better Mouse Keys Settings",
                 options,
-                Box::new(move |_cc| Ok(Box::new(SettingsApp::new(config, reload_tx)))),
+                Box::new(move |cc| {
+                    setup_style(&cc.egui_ctx);
+                    Ok(Box::new(SettingsApp::new(config, reload_tx)))
+                }),
             );
         }));
         if let Err(e) = result {
@@ -94,6 +98,63 @@ pub fn open_settings_window(config: Config, reload_tx: mpsc::Sender<Config>) {
         }
         SETTINGS_OPEN.store(false, Ordering::SeqCst);
     });
+}
+
+// ── Theme ───────────────────────────────────────────────────────────────────────
+
+/// Accent colour used for interactive/active elements.
+const ACCENT: Color32 = Color32::from_rgb(96, 152, 248);
+
+/// Apply a coherent dark theme: consistent spacing, rounding, type scale.
+fn setup_style(ctx: &egui::Context) {
+    use egui::{FontFamily::Proportional, FontFamily::Monospace, FontId, Rounding, TextStyle};
+
+    let mut style = (*ctx.style()).clone();
+
+    // Type scale
+    style.text_styles = [
+        (TextStyle::Heading,   FontId::new(19.0, Proportional)),
+        (TextStyle::Body,      FontId::new(14.0, Proportional)),
+        (TextStyle::Button,    FontId::new(14.0, Proportional)),
+        (TextStyle::Monospace, FontId::new(13.0, Monospace)),
+        (TextStyle::Small,     FontId::new(11.5, Proportional)),
+    ]
+    .into();
+
+    // Spacing — generous and uniform, scales with content rather than fixed cells
+    let sp = &mut style.spacing;
+    sp.item_spacing = Vec2::new(10.0, 8.0);
+    sp.button_padding = Vec2::new(10.0, 5.0);
+    sp.interact_size.y = 26.0;
+    sp.indent = 16.0;
+    sp.scroll.bar_width = 9.0;
+    sp.scroll.bar_inner_margin = 4.0; // content gutter is handled by a frame margin
+    sp.scroll.bar_outer_margin = 2.0;
+
+    // Visuals — dark with rounded widgets and a single accent
+    let v = &mut style.visuals;
+    v.panel_fill = Color32::from_rgb(24, 25, 30);
+    v.window_fill = Color32::from_rgb(24, 25, 30);
+    v.extreme_bg_color = Color32::from_rgb(16, 17, 21);
+    v.faint_bg_color = Color32::from_rgb(32, 34, 40);
+    v.hyperlink_color = ACCENT;
+    v.selection.bg_fill = ACCENT.gamma_multiply(0.40);
+    v.selection.stroke = Stroke::new(1.0, ACCENT);
+
+    let rounding = Rounding::same(7.0);
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.rounding = rounding;
+    }
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
+    v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+
+    ctx.set_style(style);
 }
 
 // ── SettingsApp ───────────────────────────────────────────────────────────────
@@ -271,25 +332,60 @@ impl eframe::App for SettingsApp {
         let live_display = self.listen.live_display();
 
         // ── UI ────────────────────────────────────────────────────────────
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Better Mouse Keys — Settings");
+        let panel_fill = ctx.style().visuals.panel_fill;
 
-            if self.listening.is_some() {
-                ui.add_space(2.0);
-                ui.colored_label(
-                    Color32::from_rgb(255, 210, 60),
-                    "⌨  Release all keys to set  ·  Esc to cancel",
-                );
-            } else if !conflicts.is_empty() {
-                ui.colored_label(
-                    Color32::from_rgb(255, 120, 40),
-                    format!("⚠  {} conflict(s) detected — see highlighted fields", conflicts.len()),
-                );
-            }
+        // Top bar — title + contextual status, pinned
+        egui::TopBottomPanel::top("header")
+            .frame(egui::Frame::none().fill(panel_fill).inner_margin(egui::Margin::symmetric(16.0, 12.0)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("Better Mouse Keys");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.listening.is_some() {
+                            ui.colored_label(Color32::from_rgb(255, 210, 60), "⌨  Release keys to set · Esc to cancel");
+                        } else if !conflicts.is_empty() {
+                            ui.colored_label(Color32::from_rgb(255, 140, 60), format!("⚠  {} conflict(s)", conflicts.len()));
+                        }
+                    });
+                });
+            });
 
-            ui.separator();
+        // Bottom bar — pinned actions + status
+        egui::TopBottomPanel::bottom("actions")
+            .frame(egui::Frame::none().fill(panel_fill).inner_margin(egui::Margin::symmetric(16.0, 10.0)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(egui::RichText::new("Save & Apply").strong().color(Color32::WHITE)).fill(ACCENT)).clicked() {
+                        match self.config.save() {
+                            Ok(()) => {
+                                let _ = self.reload_tx.send(self.config.clone());
+                                self.status = Some("Saved and applied.".to_string());
+                            }
+                            Err(e) => self.status = Some(format!("Save failed: {e}")),
+                        }
+                    }
+                    if ui.button("Reset to Defaults").clicked() {
+                        self.config = Config::default();
+                        self.status = Some("Reset to defaults — click Save & Apply to confirm.".to_string());
+                    }
+                    if let Some(msg) = self.status.clone() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(msg).color(Color32::from_gray(170))).truncate());
+                        });
+                    }
+                });
+            });
 
-            egui::ScrollArea::vertical().show(ui, |ui| {
+        // Central scrollable content — fills the remaining space on resize
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 12.0)).fill(ctx.style().visuals.window_fill))
+            .show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                // Inset the content from the right edge so the scrollbar never
+                // overlaps right-anchored controls (clear buttons, sliders).
+                egui::Frame::none()
+                    .inner_margin(egui::Margin { left: 0.0, right: 14.0, top: 0.0, bottom: 0.0 })
+                    .show(ui, |ui| {
                 // ── Movement Keys ─────────────────────────────────────────
                 egui::CollapsingHeader::new("Movement Keys")
                     .default_open(true)
@@ -298,16 +394,14 @@ impl eframe::App for SettingsApp {
                         ui.add_space(4.0);
                         let listening = &mut self.listening;
                         let k = &mut self.config.keys;
-                        egui::Grid::new("mv").num_columns(2).min_col_width(90.0).spacing([8.0, 6.0]).show(ui, |ui| {
-                            key_list_row(ui, "Up",         &mut k.move_up,         BindTarget::MoveUp,        listening, &conflicts, &live_display);
-                            key_list_row(ui, "Down",       &mut k.move_down,       BindTarget::MoveDown,      listening, &conflicts, &live_display);
-                            key_list_row(ui, "Left",       &mut k.move_left,       BindTarget::MoveLeft,      listening, &conflicts, &live_display);
-                            key_list_row(ui, "Right",      &mut k.move_right,      BindTarget::MoveRight,     listening, &conflicts, &live_display);
-                            key_list_row(ui, "Up-Left",    &mut k.move_up_left,    BindTarget::MoveUpLeft,    listening, &conflicts, &live_display);
-                            key_list_row(ui, "Up-Right",   &mut k.move_up_right,   BindTarget::MoveUpRight,   listening, &conflicts, &live_display);
-                            key_list_row(ui, "Down-Left",  &mut k.move_down_left,  BindTarget::MoveDownLeft,  listening, &conflicts, &live_display);
-                            key_list_row(ui, "Down-Right", &mut k.move_down_right, BindTarget::MoveDownRight, listening, &conflicts, &live_display);
-                        });
+                        key_list_row(ui, "Up",         &mut k.move_up,         BindTarget::MoveUp,        listening, &conflicts, &live_display);
+                        key_list_row(ui, "Down",       &mut k.move_down,       BindTarget::MoveDown,      listening, &conflicts, &live_display);
+                        key_list_row(ui, "Left",       &mut k.move_left,       BindTarget::MoveLeft,      listening, &conflicts, &live_display);
+                        key_list_row(ui, "Right",      &mut k.move_right,      BindTarget::MoveRight,     listening, &conflicts, &live_display);
+                        key_list_row(ui, "Up-Left",    &mut k.move_up_left,    BindTarget::MoveUpLeft,    listening, &conflicts, &live_display);
+                        key_list_row(ui, "Up-Right",   &mut k.move_up_right,   BindTarget::MoveUpRight,   listening, &conflicts, &live_display);
+                        key_list_row(ui, "Down-Left",  &mut k.move_down_left,  BindTarget::MoveDownLeft,  listening, &conflicts, &live_display);
+                        key_list_row(ui, "Down-Right", &mut k.move_down_right, BindTarget::MoveDownRight, listening, &conflicts, &live_display);
                     });
 
                 ui.add_space(6.0);
@@ -318,11 +412,9 @@ impl eframe::App for SettingsApp {
                     .show(ui, |ui| {
                         let listening = &mut self.listening;
                         let k = &mut self.config.keys;
-                        egui::Grid::new("mods").num_columns(2).min_col_width(90.0).spacing([8.0, 6.0]).show(ui, |ui| {
-                            key_bind_row(ui, "Fast (hold)",  &mut k.fast_modifier,   BindTarget::FastModifier,  listening, &conflicts, &live_display);
-                            key_bind_row(ui, "Slow (hold)",  &mut k.slow_modifier,   BindTarget::SlowModifier,  listening, &conflicts, &live_display);
-                            key_bind_row(ui, "Toggle Mode",  &mut k.toggle_mode,     BindTarget::ToggleModeKey, listening, &conflicts, &live_display);
-                        });
+                        key_bind_row(ui, "Fast (hold)",  &mut k.fast_modifier,   BindTarget::FastModifier,  listening, &conflicts, &live_display);
+                        key_bind_row(ui, "Slow (hold)",  &mut k.slow_modifier,   BindTarget::SlowModifier,  listening, &conflicts, &live_display);
+                        key_bind_row(ui, "Toggle Mode",  &mut k.toggle_mode,     BindTarget::ToggleModeKey, listening, &conflicts, &live_display);
                     });
 
                 ui.add_space(6.0);
@@ -333,16 +425,14 @@ impl eframe::App for SettingsApp {
                     .show(ui, |ui| {
                         let listening = &mut self.listening;
                         let k = &mut self.config.keys;
-                        egui::Grid::new("act").num_columns(2).min_col_width(90.0).spacing([8.0, 6.0]).show(ui, |ui| {
-                            key_bind_row(ui, "Left Click",   &mut k.left_click,   BindTarget::LeftClick,   listening, &conflicts, &live_display);
-                            key_bind_row(ui, "Right Click",  &mut k.right_click,  BindTarget::RightClick,  listening, &conflicts, &live_display);
-                            key_bind_row(ui, "Middle Click", &mut k.middle_click, BindTarget::MiddleClick, listening, &conflicts, &live_display);
-                            key_bind_row(ui, "Double Click", &mut k.double_click, BindTarget::DoubleClick, listening, &conflicts, &live_display);
-                            key_bind_row(ui, "Scroll Up",    &mut k.scroll_up,    BindTarget::ScrollUp,    listening, &conflicts, &live_display);
-                            key_bind_row(ui, "Scroll Down",  &mut k.scroll_down,  BindTarget::ScrollDown,  listening, &conflicts, &live_display);
-                            key_bind_row(ui, "Scroll Left",  &mut k.scroll_left,  BindTarget::ScrollLeft,  listening, &conflicts, &live_display);
-                            key_bind_row(ui, "Scroll Right", &mut k.scroll_right, BindTarget::ScrollRight, listening, &conflicts, &live_display);
-                        });
+                        key_bind_row(ui, "Left Click",   &mut k.left_click,   BindTarget::LeftClick,   listening, &conflicts, &live_display);
+                        key_bind_row(ui, "Right Click",  &mut k.right_click,  BindTarget::RightClick,  listening, &conflicts, &live_display);
+                        key_bind_row(ui, "Middle Click", &mut k.middle_click, BindTarget::MiddleClick, listening, &conflicts, &live_display);
+                        key_bind_row(ui, "Double Click", &mut k.double_click, BindTarget::DoubleClick, listening, &conflicts, &live_display);
+                        key_bind_row(ui, "Scroll Up",    &mut k.scroll_up,    BindTarget::ScrollUp,    listening, &conflicts, &live_display);
+                        key_bind_row(ui, "Scroll Down",  &mut k.scroll_down,  BindTarget::ScrollDown,  listening, &conflicts, &live_display);
+                        key_bind_row(ui, "Scroll Left",  &mut k.scroll_left,  BindTarget::ScrollLeft,  listening, &conflicts, &live_display);
+                        key_bind_row(ui, "Scroll Right", &mut k.scroll_right, BindTarget::ScrollRight, listening, &conflicts, &live_display);
                     });
 
                 ui.add_space(6.0);
@@ -351,38 +441,33 @@ impl eframe::App for SettingsApp {
                 egui::CollapsingHeader::new("Speed")
                     .default_open(true)
                     .show(ui, |ui| {
-                        ui.add(egui::Slider::new(&mut self.config.speed.base_speed, 100.0..=3000.0).text("Base Speed (px/s)"));
-                        ui.add(egui::Slider::new(&mut self.config.speed.fast_multiplier, 1.0..=10.0).text("Fast Multiplier"));
-                        ui.add(egui::Slider::new(&mut self.config.speed.slow_multiplier, 0.01..=1.0).text("Slow Multiplier"));
+                        ui.spacing_mut().slider_width = (ui.available_width() - 230.0).max(160.0);
+                        let sp = &mut self.config.speed;
 
-                        let mut accel_ms = self.config.speed.acceleration_time_ms as f64;
-                        if ui.add(egui::Slider::new(&mut accel_ms, 0.0..=1000.0).text("Acceleration Time (ms)")).changed() {
-                            self.config.speed.acceleration_time_ms = accel_ms as u64;
+                        ui.add(egui::Slider::new(&mut sp.base_speed, 100.0..=3000.0).text("Base speed (px/s)"));
+                        ui.add(egui::Slider::new(&mut sp.fast_multiplier, 1.0..=10.0).suffix("×").text("Fast multiplier"));
+                        ui.add(egui::Slider::new(&mut sp.slow_multiplier, 0.01..=1.0).suffix("×").text("Slow multiplier"));
+
+                        // A single "Ramp time" drives both acceleration and deceleration.
+                        // They remain separate config fields, so they can still be tuned
+                        // independently by hand-editing config.json.
+                        let mut ramp_ms = sp.acceleration_time_ms.max(sp.deceleration_time_ms) as f64;
+                        if ui.add(egui::Slider::new(&mut ramp_ms, 0.0..=1000.0).suffix(" ms").text("Ramp time")).changed() {
+                            sp.acceleration_time_ms = ramp_ms as u64;
+                            sp.deceleration_time_ms = ramp_ms as u64;
                         }
 
-                        ui.add(egui::Slider::new(&mut self.config.speed.acceleration_curve, 0.5..=5.0).text("Accel Curve"));
-                        ui.add(egui::Slider::new(&mut self.config.speed.deceleration_curve, 0.5..=5.0).text("Decel Curve"));
+                        ui.add(egui::Slider::new(&mut sp.acceleration_curve, 0.5..=5.0).text("Accel curve"));
+                        ui.add(egui::Slider::new(&mut sp.deceleration_curve, 0.5..=5.0).text("Decel curve"));
 
-                        let mut decel_ms = self.config.speed.deceleration_time_ms as f64;
-                        if ui.add(egui::Slider::new(&mut decel_ms, 0.0..=1000.0).text("Decel Time (ms)")).changed() {
-                            self.config.speed.deceleration_time_ms = decel_ms as u64;
+                        let mut min_pct = sp.min_speed_fraction * 100.0;
+                        if ui.add(egui::Slider::new(&mut min_pct, 0.0..=80.0).suffix("%").text("Starting speed")).changed() {
+                            sp.min_speed_fraction = min_pct / 100.0;
                         }
+                        ui.small("How fast the cursor begins moving (0% = from rest)");
 
-                        let mut min_pct = self.config.speed.min_speed_fraction * 100.0;
-                        if ui.add(egui::Slider::new(&mut min_pct, 0.0..=80.0).text("Starting Speed (%)").suffix("%")).changed() {
-                            self.config.speed.min_speed_fraction = min_pct / 100.0;
-                        }
-                        ui.small("Starting Speed: how fast the cursor begins moving (0% = from rest)");
-
-                        ui.add_space(6.0);
-                        draw_accel_curve(
-                            ui,
-                            self.config.speed.acceleration_curve,
-                            self.config.speed.acceleration_time_ms,
-                            self.config.speed.deceleration_curve,
-                            self.config.speed.deceleration_time_ms,
-                            self.config.speed.min_speed_fraction,
-                        );
+                        ui.add_space(10.0);
+                        draw_accel_curve(ui, sp);
                     });
 
                 ui.add_space(6.0);
@@ -391,7 +476,8 @@ impl eframe::App for SettingsApp {
                 egui::CollapsingHeader::new("Smoothing & FPS")
                     .default_open(true)
                     .show(ui, |ui| {
-                        ui.add(egui::Slider::new(&mut self.config.interpolation.direction_smoothing, 0.01..=1.0).text("Direction Smoothing"));
+                        ui.spacing_mut().slider_width = (ui.available_width() - 230.0).max(160.0);
+                        ui.add(egui::Slider::new(&mut self.config.interpolation.direction_smoothing, 0.01..=1.0).text("Direction smoothing"));
                         ui.checkbox(&mut self.config.interpolation.auto_detect_fps, "Auto-detect display refresh rate");
                         if !self.config.interpolation.auto_detect_fps {
                             let mut fps = self.config.interpolation.target_fps as f64;
@@ -411,29 +497,8 @@ impl eframe::App for SettingsApp {
                         ui.checkbox(&mut self.config.show_notifications, "Show tray notifications");
                     });
 
-                ui.add_space(8.0);
-                ui.separator();
                 ui.add_space(4.0);
-
-                ui.horizontal(|ui| {
-                    if ui.button("  Save & Apply  ").clicked() {
-                        match self.config.save() {
-                            Ok(()) => {
-                                let _ = self.reload_tx.send(self.config.clone());
-                                self.status = Some("Saved and applied.".to_string());
-                            }
-                            Err(e) => self.status = Some(format!("Save failed: {e}")),
-                        }
-                    }
-                    if ui.button("Reset to Defaults").clicked() {
-                        self.config = Config::default();
-                        self.status = Some("Reset to defaults — click Save & Apply to confirm.".to_string());
-                    }
                 });
-
-                if let Some(ref msg) = self.status {
-                    ui.label(msg);
-                }
             });
         });
     }
@@ -441,7 +506,56 @@ impl eframe::App for SettingsApp {
 
 // ── Widget helpers ────────────────────────────────────────────────────────────
 
-/// Single-key binding row: enable toggle + bind button + clear
+/// Fixed-width, left-aligned label column so every row's controls line up.
+fn row_label(ui: &mut egui::Ui, text: &str) {
+    let h = ui.spacing().interact_size.y;
+    let w = (ui.available_width() * 0.30).clamp(92.0, 180.0);
+    ui.allocate_ui_with_layout(Vec2::new(w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_width(w);
+        ui.add(egui::Label::new(text).truncate());
+    });
+}
+
+/// A clickable status dot, drawn with the painter (no font glyph). Filled when
+/// enabled, a hollow ring when disabled. Returns the click response.
+fn dot_toggle(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+    let c = rect.center();
+    let p = ui.painter();
+    if enabled {
+        p.circle_filled(c, 5.0, Color32::from_rgb(76, 184, 100));
+    } else {
+        p.circle_stroke(c, 4.6, Stroke::new(1.7, Color32::from_gray(130)));
+    }
+    resp.on_hover_text(if enabled { "Enabled — click to disable" } else { "Disabled — click to enable" })
+}
+
+/// A clickable "X", drawn with the painter. Returns the click response.
+fn x_button(ui: &mut egui::Ui, hover: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+    let col = if resp.hovered() { Color32::from_gray(235) } else { Color32::from_gray(150) };
+    let m = 4.5;
+    let p = ui.painter();
+    p.line_segment([egui::pos2(rect.left() + m, rect.top() + m), egui::pos2(rect.right() - m, rect.bottom() - m)], Stroke::new(1.7, col));
+    p.line_segment([egui::pos2(rect.right() - m, rect.top() + m), egui::pos2(rect.left() + m, rect.bottom() - m)], Stroke::new(1.7, col));
+    resp.on_hover_text(hover)
+}
+
+/// A small "+" pill that reads as an empty key slot — click to bind a new key.
+fn add_slot(ui: &mut egui::Ui, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(28.0, 23.0), Sense::click());
+    let bg = if active || resp.hovered() { Color32::from_gray(52) } else { Color32::from_gray(34) };
+    let p = ui.painter();
+    p.rect_filled(rect, egui::Rounding::same(11.0), bg);
+    let c = rect.center();
+    let arm = 5.0;
+    let col = ACCENT;
+    p.line_segment([egui::pos2(c.x - arm, c.y), egui::pos2(c.x + arm, c.y)], Stroke::new(1.9, col));
+    p.line_segment([egui::pos2(c.x, c.y - arm), egui::pos2(c.x, c.y + arm)], Stroke::new(1.9, col));
+    resp.on_hover_text("Bind another key")
+}
+
+/// Single-key binding row: label · enable dot · bind field (fills) · clear.
 fn key_bind_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -451,58 +565,106 @@ fn key_bind_row(
     conflicts: &HashMap<String, Vec<&'static str>>,
     live: &str,
 ) {
-    ui.label(label);
     ui.horizontal(|ui| {
-        // Enable/disable toggle
-        let was_enabled = binding.enabled;
-        let toggle_color = if binding.enabled { Color32::from_rgb(60, 160, 60) } else { Color32::from_gray(80) };
-        let toggle_label = if binding.enabled { "●" } else { "○" };
-        if ui.add(egui::Button::new(toggle_label).fill(toggle_color).min_size(Vec2::new(20.0, 20.0))).on_hover_text(
-            if binding.enabled { "Enabled — click to disable" } else { "Disabled — click to enable" }
-        ).clicked() {
-            binding.enabled = !was_enabled;
+        row_label(ui, label);
+        if dot_toggle(ui, binding.enabled).clicked() {
+            binding.enabled = !binding.enabled;
         }
 
-        if listening.as_ref() == Some(&target) {
-            let display = if live.is_empty() { "hold keys…" } else { live };
-            let btn = egui::Button::new(
-                egui::RichText::new(format!("  {}  ", display))
-                    .color(Color32::from_rgb(255, 210, 60))
-                    .monospace()
-            ).fill(Color32::from_rgb(55, 45, 15));
-            if ui.add(btn).clicked() { *listening = None; }
-        } else {
-            let has_conflict = SettingsApp::conflict_for(conflicts, &binding.combo).is_some();
-            let display = if binding.combo.is_empty() { "— unbound —" } else { &binding.combo };
-            let fill = if has_conflict {
-                Color32::from_rgb(80, 40, 10)
-            } else if binding.combo.is_empty() {
-                Color32::from_gray(40)
-            } else {
-                Color32::from_gray(58)
-            };
-            let mut text = egui::RichText::new(format!("  {}  ", display)).monospace();
-            if !binding.enabled { text = text.color(Color32::from_gray(100)); }
-            let btn = egui::Button::new(text).fill(fill);
-            let mut resp = ui.add(btn).on_hover_text("Click to rebind");
-            if has_conflict {
-                if let Some(users) = SettingsApp::conflict_for(conflicts, &binding.combo) {
-                    resp = resp.on_hover_text(format!("⚠ Conflict: also bound to: {}", users.join(", ")));
-                }
-            }
-            if resp.clicked() { *listening = Some(target); }
+        let is_listening = listening.as_ref() == Some(&target);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let h = ui.spacing().interact_size.y;
 
-            if !binding.combo.is_empty() {
-                if ui.small_button("✕").on_hover_text("Clear binding").clicked() {
+            if !is_listening && !binding.combo.is_empty() {
+                if x_button(ui, "Clear binding").clicked() {
                     binding.combo.clear();
                 }
             }
-        }
+
+            let w = ui.available_width();
+            if is_listening {
+                let display = if live.is_empty() { "hold keys…" } else { live };
+                let btn = egui::Button::new(
+                    egui::RichText::new(display).color(Color32::from_rgb(255, 210, 60)).monospace(),
+                )
+                .fill(Color32::from_rgb(58, 48, 16));
+                if ui.add_sized([w, h], btn).clicked() {
+                    *listening = None;
+                }
+            } else {
+                let has_conflict = SettingsApp::conflict_for(conflicts, &binding.combo).is_some();
+                let display = if binding.combo.is_empty() { "— unbound —".to_string() } else { binding.combo.clone() };
+                let fill = if has_conflict {
+                    Color32::from_rgb(86, 44, 16)
+                } else if binding.combo.is_empty() {
+                    Color32::from_gray(44)
+                } else {
+                    Color32::from_gray(56)
+                };
+                let mut text = egui::RichText::new(display).monospace();
+                if !binding.enabled {
+                    text = text.color(Color32::from_gray(120));
+                }
+                let mut resp = ui.add_sized([w, h], egui::Button::new(text).fill(fill)).on_hover_text("Click to rebind");
+                if let Some(users) = SettingsApp::conflict_for(conflicts, &binding.combo) {
+                    resp = resp.on_hover_text(format!("⚠ Also bound to: {}", users.join(", ")));
+                }
+                if resp.clicked() {
+                    *listening = Some(target);
+                }
+            }
+        });
     });
-    ui.end_row();
 }
 
-/// Multi-key list row (movement directions): enable per-chip + chips + add button
+/// What the user asked of a combo chip this frame.
+enum ChipAction { None, ToggleEnabled, Remove }
+
+/// A rounded pill for one key binding: status dot (toggle) · combo · remove (✕).
+fn combo_chip(ui: &mut egui::Ui, b: &Binding, conflicts: &HashMap<String, Vec<&'static str>>) -> ChipAction {
+    let mut action = ChipAction::None;
+    let conflict = SettingsApp::conflict_for(conflicts, &b.combo);
+
+    let bg = if conflict.is_some() {
+        Color32::from_rgb(74, 40, 18)
+    } else if b.enabled {
+        Color32::from_gray(52)
+    } else {
+        Color32::from_gray(38)
+    };
+    let dot_col = if b.enabled { Color32::from_rgb(72, 174, 94) } else { Color32::from_gray(110) };
+    let text_col = if b.enabled { Color32::from_gray(228) } else { Color32::from_gray(120) };
+    let stroke = if conflict.is_some() { Stroke::new(1.0, Color32::from_rgb(232, 132, 60)) } else { Stroke::NONE };
+
+    let _ = dot_col;
+    egui::Frame::none()
+        .fill(bg)
+        .rounding(egui::Rounding::same(11.0))
+        .stroke(stroke)
+        .inner_margin(egui::Margin { left: 5.0, right: 3.0, top: 2.0, bottom: 2.0 })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+
+                if dot_toggle(ui, b.enabled).clicked() {
+                    action = ChipAction::ToggleEnabled;
+                }
+
+                let resp = ui.label(egui::RichText::new(&b.combo).monospace().color(text_col));
+                if let Some(users) = conflict {
+                    resp.on_hover_text(format!("⚠ Also bound to: {}", users.join(", ")));
+                }
+
+                if x_button(ui, "Remove").clicked() {
+                    action = ChipAction::Remove;
+                }
+            });
+        });
+
+    action
+}
+
+/// Multi-key list row (movement directions): label · wrapping chips · add.
 fn key_list_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -512,153 +674,143 @@ fn key_list_row(
     conflicts: &HashMap<String, Vec<&'static str>>,
     live: &str,
 ) {
-    ui.label(label);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+    ui.horizontal_top(|ui| {
+        row_label(ui, label);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
 
-        let mut remove_idx: Option<usize> = None;
-
-        for (i, b) in bindings.iter_mut().enumerate() {
-            // Enable/disable dot
-            let dot = if b.enabled { "●" } else { "○" };
-            let dot_col = if b.enabled { Color32::from_rgb(60, 160, 60) } else { Color32::from_gray(80) };
-            if ui.add(egui::Button::new(dot).fill(dot_col).min_size(Vec2::new(16.0, 16.0))).clicked() {
-                b.enabled = !b.enabled;
-            }
-
-            let has_conflict = SettingsApp::conflict_for(conflicts, &b.combo).is_some();
-            let chip_bg = if has_conflict { Color32::from_rgb(80, 40, 10) } else { Color32::from_gray(58) };
-            let text_col = if b.enabled { Color32::from_gray(220) } else { Color32::from_gray(110) };
-
-            // Chip label
-            let chip_label = egui::RichText::new(format!(" {} ✕", b.combo)).monospace().color(text_col);
-            let chip = egui::Button::new(chip_label).fill(chip_bg);
-            let mut resp = ui.add(chip).on_hover_text("Click to remove");
-            if has_conflict {
-                if let Some(users) = SettingsApp::conflict_for(conflicts, &b.combo) {
-                    resp = resp.on_hover_text(format!("⚠ Conflict: {}", users.join(", ")));
+            let mut remove_idx: Option<usize> = None;
+            let mut toggle_idx: Option<usize> = None;
+            for (i, b) in bindings.iter().enumerate() {
+                match combo_chip(ui, b, conflicts) {
+                    ChipAction::ToggleEnabled => toggle_idx = Some(i),
+                    ChipAction::Remove => remove_idx = Some(i),
+                    ChipAction::None => {}
                 }
             }
-            if resp.clicked() { remove_idx = Some(i); }
-        }
-        if let Some(idx) = remove_idx { bindings.remove(idx); }
+            if let Some(i) = toggle_idx {
+                bindings[i].enabled = !bindings[i].enabled;
+            }
+            if let Some(idx) = remove_idx {
+                bindings.remove(idx);
+            }
 
-        // Add button or listening indicator
-        if listening.as_ref() == Some(&target) {
-            let display = if live.is_empty() { "hold keys…" } else { live };
-            let btn = egui::Button::new(
-                egui::RichText::new(format!("  {}  ", display))
-                    .color(Color32::from_rgb(255, 210, 60))
-                    .monospace()
-            ).fill(Color32::from_rgb(55, 45, 15));
-            if ui.add(btn).clicked() { *listening = None; }
-        } else if ui.small_button("＋").on_hover_text("Add a key combo").clicked() {
-            *listening = Some(target);
-        }
+            if listening.as_ref() == Some(&target) {
+                let display = if live.is_empty() { "hold keys…" } else { live };
+                let btn = egui::Button::new(
+                    egui::RichText::new(display).color(Color32::from_rgb(255, 210, 60)).monospace(),
+                )
+                .fill(Color32::from_rgb(58, 48, 16));
+                if ui.add(btn).clicked() {
+                    *listening = None;
+                }
+            } else if add_slot(ui, false).clicked() {
+                *listening = Some(target);
+            }
+        });
     });
-    ui.end_row();
 }
 
 // ── Acceleration curve graph ──────────────────────────────────────────────────
 
-fn draw_accel_curve(
-    ui: &mut egui::Ui,
-    accel_curve: f64,
-    accel_ms: u64,
-    decel_curve: f64,
-    decel_ms: u64,
-    min_speed: f64,
-) {
-    let w = ui.available_width().min(480.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 100.0), Sense::hover());
+/// Speed-over-time graph: shows the accel→decel envelope at the slow, normal and
+/// fast multipliers, with a px/s vertical axis and a time horizontal axis.
+fn draw_accel_curve(ui: &mut egui::Ui, sp: &crate::config::SpeedSettings) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 150.0), Sense::hover());
     if !ui.is_rect_visible(rect) { return; }
 
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, Color32::from_gray(28));
-    painter.rect_stroke(rect, 4.0, Stroke::new(1.0, Color32::from_gray(50)));
+    painter.rect_filled(rect, 6.0, Color32::from_gray(20));
+    painter.rect_stroke(rect, 6.0, Stroke::new(1.0, Color32::from_gray(48)));
 
-    let pad = 2.0f32;
-    let inner = egui::Rect::from_min_max(
-        Pos2::new(rect.left() + pad, rect.top() + pad),
-        Pos2::new(rect.right() - pad, rect.bottom() - pad),
+    // Plot area, leaving room for the axes (labels).
+    let plot = egui::Rect::from_min_max(
+        Pos2::new(rect.left() + 48.0, rect.top() + 10.0),
+        Pos2::new(rect.right() - 10.0, rect.bottom() - 18.0),
     );
 
-    // Grid lines
-    for frac in [0.25f32, 0.5, 0.75] {
-        let y = inner.top() + inner.height() * (1.0 - frac);
-        painter.line_segment(
-            [Pos2::new(inner.left(), y), Pos2::new(inner.right(), y)],
-            Stroke::new(1.0, Color32::from_gray(40)),
-        );
-    }
+    let base = sp.base_speed as f32;
+    let fast = (sp.fast_multiplier as f32).max(1.0);
+    let slow = (sp.slow_multiplier as f32).clamp(0.0, 1.0);
+    let axis_max = (base * fast).max(1.0);
 
-    // Proportion of graph width for each phase
-    let total_ms = (accel_ms + decel_ms).max(1) as f64;
-    let accel_frac = accel_ms as f64 / total_ms;
+    let accel_ms = sp.acceleration_time_ms as f64;
+    let decel_ms = sp.deceleration_time_ms as f64;
+    let total = (accel_ms + decel_ms).max(1.0);
+    let accel_frac = (accel_ms / total) as f32;
     let decel_frac = 1.0 - accel_frac;
+    let min = sp.min_speed_fraction.clamp(0.0, 1.0) as f32;
+    let ac = sp.acceleration_curve as f32;
+    let dc = sp.deceleration_curve as f32;
 
-    // Separator between phases
-    let sep_x = inner.left() + inner.width() * accel_frac as f32;
-    painter.line_segment(
-        [Pos2::new(sep_x, inner.top()), Pos2::new(sep_x, inner.bottom())],
-        Stroke::new(1.0, Color32::from_rgba_premultiplied(200, 200, 80, 100)),
-    );
-
-    const STEPS: usize = 200;
-    let min = min_speed.clamp(0.0, 1.0) as f32;
-
-    let speed_at = |i: usize| -> f32 {
-        let x_frac = i as f64 / STEPS as f64; // 0..1 over full graph
-        if x_frac <= accel_frac {
-            // Acceleration half: min_speed → 1.0
-            let t = if accel_frac > 0.0 { x_frac / accel_frac } else { 1.0 };
-            let s = t.powf(accel_curve) as f32;
-            min + (1.0 - min) * s
+    // Envelope shape in 0..1 (min → 1 over accel, 1 → 0 over decel).
+    let shape = |xf: f32| -> f32 {
+        if xf <= accel_frac {
+            let t = if accel_frac > 0.0 { xf / accel_frac } else { 1.0 };
+            min + (1.0 - min) * t.powf(ac)
         } else {
-            // Deceleration half: 1.0 → 0.0
-            let t = if decel_frac > 0.0 { (x_frac - accel_frac) / decel_frac } else { 1.0 };
-            let s = t.powf(decel_curve) as f32;
-            1.0 - s
+            let t = if decel_frac > 0.0 { (xf - accel_frac) / decel_frac } else { 1.0 };
+            1.0 - t.powf(dc)
         }
     };
 
-    let pts: Vec<Pos2> = (0..=STEPS).map(|i| {
-        let x = inner.left() + inner.width() * (i as f32 / STEPS as f32);
-        let y = inner.bottom() - inner.height() * speed_at(i);
-        Pos2::new(x, y)
-    }).collect();
+    let px = |xf: f32| plot.left() + plot.width() * xf.clamp(0.0, 1.0);
+    let py = |vfrac: f32| plot.bottom() - plot.height() * vfrac.clamp(0.0, 1.0);
 
-    // Fill under curve
-    for p in &pts {
-        painter.line_segment(
-            [*p, Pos2::new(p.x, inner.bottom())],
-            Stroke::new(1.0, Color32::from_rgba_premultiplied(80, 140, 220, 18)),
-        );
-    }
-    // Curve line
-    for w in pts.windows(2) {
-        painter.line_segment([w[0], w[1]], Stroke::new(2.0, Color32::from_rgb(90, 170, 255)));
-    }
-    // Min-speed baseline (dotted visual hint)
-    if min > 0.001 {
-        let y_min = inner.bottom() - inner.height() * min;
-        painter.line_segment(
-            [Pos2::new(inner.left(), y_min), Pos2::new(sep_x, y_min)],
-            Stroke::new(1.0, Color32::from_rgba_premultiplied(255, 200, 60, 120)),
-        );
+    let font = egui::FontId::proportional(10.0);
+
+    // Phase separator
+    let sep_x = px(accel_frac);
+    painter.line_segment(
+        [Pos2::new(sep_x, plot.top()), Pos2::new(sep_x, plot.bottom())],
+        Stroke::new(1.0, Color32::from_rgba_premultiplied(200, 200, 80, 70)),
+    );
+
+    // Vertical-axis unit + zero
+    painter.text(Pos2::new(rect.left() + 6.0, rect.top() + 4.0), egui::Align2::LEFT_TOP, "px/s", font.clone(), Color32::from_gray(110));
+    painter.text(Pos2::new(plot.left() - 6.0, plot.bottom()), egui::Align2::RIGHT_CENTER, "0", font.clone(), Color32::from_gray(130));
+
+    // One envelope per multiplier level, scaled to its peak speed.
+    const STEPS: usize = 220;
+    let levels = [
+        (slow,    Color32::from_rgb(90, 195, 140), "slow"),
+        (1.0f32,  ACCENT,                          "normal"),
+        (fast,    Color32::from_rgb(242, 156, 73),  "fast"),
+    ];
+    for (m, color, name) in levels {
+        let peak = (base * m) / axis_max; // 0..1 of the axis
+        let gy = py(peak);
+
+        // faint guide line + px/s label at this peak
+        painter.line_segment([Pos2::new(plot.left(), gy), Pos2::new(plot.right(), gy)], Stroke::new(1.0, color.gamma_multiply(0.16)));
+        painter.text(Pos2::new(plot.left() - 6.0, gy), egui::Align2::RIGHT_CENTER, format!("{}", (base * m).round() as i32), font.clone(), color.gamma_multiply(0.95));
+
+        let pts: Vec<Pos2> = (0..=STEPS).map(|i| {
+            let xf = i as f32 / STEPS as f32;
+            Pos2::new(px(xf), py(peak * shape(xf)))
+        }).collect();
+
+        let is_normal = (m - 1.0).abs() < f32::EPSILON;
+        if is_normal {
+            for p in &pts {
+                painter.line_segment([*p, Pos2::new(p.x, plot.bottom())], Stroke::new(1.0, color.gamma_multiply(0.10)));
+            }
+        }
+        let stroke_w = if is_normal { 2.4 } else { 1.6 };
+        for win in pts.windows(2) {
+            painter.line_segment([win[0], win[1]], Stroke::new(stroke_w, color));
+        }
+        // name tag at the curve's plateau
+        painter.text(Pos2::new(sep_x + 5.0, py(peak)), egui::Align2::LEFT_BOTTOM, name, font.clone(), color);
     }
 
-    // Labels
-    let font = egui::FontId::proportional(9.5);
-    let lc = Color32::from_gray(130);
+    // Horizontal-axis (time) labels
+    let tc = Color32::from_gray(130);
     let yc = Color32::from_rgba_premultiplied(200, 200, 80, 200);
-    painter.text(Pos2::new(inner.left() + 2.0, inner.bottom() - 1.0), egui::Align2::LEFT_BOTTOM, "0", font.clone(), lc);
-    painter.text(Pos2::new(inner.right() - 2.0, inner.top() + 1.0), egui::Align2::RIGHT_TOP, "max speed", font.clone(), lc);
-
-    let accel_label = if accel_ms == 0 { "instant".to_string() } else { format!("{}ms", accel_ms) };
-    let decel_label = if decel_ms == 0 { "instant".to_string() } else { format!("{}ms", decel_ms) };
-    painter.text(Pos2::new(sep_x - 3.0, inner.bottom() - 1.0), egui::Align2::RIGHT_BOTTOM, &accel_label, font.clone(), yc);
-    painter.text(Pos2::new(sep_x + 3.0, inner.bottom() - 1.0), egui::Align2::LEFT_BOTTOM, &decel_label, font.clone(), yc);
+    painter.text(Pos2::new(plot.left(), plot.bottom() + 3.0), egui::Align2::LEFT_TOP, "0", font.clone(), tc);
+    painter.text(Pos2::new(sep_x, plot.bottom() + 3.0), egui::Align2::CENTER_TOP, format!("{} ms", accel_ms as u64), font.clone(), yc);
+    painter.text(Pos2::new(plot.right(), plot.bottom() + 3.0), egui::Align2::RIGHT_TOP, format!("{} ms", total as u64), font.clone(), tc);
 }
 
 // ── egui Key → name ───────────────────────────────────────────────────────────

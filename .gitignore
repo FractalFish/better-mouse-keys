@@ -1,4 +1,5 @@
 /target
+/.tmpbuild
 Cargo.lock
 *.log
 nul
