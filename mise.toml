@@ -1,7 +1,0 @@
-# This project builds with the GNU (mingw-w64) toolchain, not MSVC.
-# mise's global rust tool injects RUSTUP_TOOLCHAIN=1.96.0, which resolves to
-# the MSVC default host. We override it here so `cargo` in this directory uses
-# the gnu toolchain. Requires: rustup toolchain `1.96.0-x86_64-pc-windows-gnu`
-# and mingw-w64 gcc on PATH (C:\msys64\mingw64\bin).
-[env]
-RUSTUP_TOOLCHAIN = "1.96.0-x86_64-pc-windows-gnu"

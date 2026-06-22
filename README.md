@@ -30,16 +30,16 @@ This project builds with the **GNU (mingw-w64) toolchain** — no Visual Studio 
 Prerequisites:
 
 - [mingw-w64 GCC](https://www.msys2.org/) on `PATH` (e.g. `C:\msys64\mingw64\bin`)
-- The GNU Rust toolchain: `rustup toolchain install stable-x86_64-pc-windows-gnu`
 
 ```bash
 git clone https://github.com/FractalFish/better-mouse-keys.git
 cd better-mouse-keys
-cargo +stable-x86_64-pc-windows-gnu build --release
+cargo build --release
 # Binary at target/release/better-mouse-keys.exe
 ```
 
-> The included `mise.toml` pins the GNU toolchain automatically if you use [mise](https://mise.jdx.dev/).
+> The included `rust-toolchain.toml` selects the GNU toolchain automatically and
+> rustup installs it on first build — no manual toolchain setup needed.
 
 ## Usage
 

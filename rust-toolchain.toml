@@ -1,0 +1,5 @@
+# This project builds with the GNU (mingw-w64) toolchain, not MSVC.
+# rustup honors this automatically and will install the toolchain if missing.
+# Requires mingw-w64 gcc on PATH (e.g. C:\msys64\mingw64\bin) for linking.
+[toolchain]
+channel = "stable-x86_64-pc-windows-gnu"

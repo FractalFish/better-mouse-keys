@@ -1,6 +1,10 @@
 /target
 /.tmpbuild
 Cargo.lock
+
+# Local-only mise override (personal env); rust-toolchain.toml is the shared one
+mise.local.toml
+.mise.local.toml
 *.log
 nul
 .vscode/
