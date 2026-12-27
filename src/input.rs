@@ -86,6 +86,15 @@ fn is_bound_key(vk: VkCode) -> bool {
     BOUND_KEYS.lock().unwrap().as_ref().map(|s| s.contains(&vk)).unwrap_or(false)
 }
 
+/// The key a numpad digit sends when NumLock is off (e.g. Numpad7 -> Home).
+fn numlock_off_vk(vk: VkCode) -> VkCode {
+    const NAV: [VkCode; 10] = [0x2D, 0x23, 0x28, 0x22, 0x25, 0x0C, 0x27, 0x24, 0x26, 0x21];
+    match vk {
+        0x60..=0x69 => NAV[(vk - 0x60) as usize],
+        _ => vk,
+    }
+}
+
 fn vk_held(vk: VkCode) -> bool {
     unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
 }
@@ -137,6 +146,9 @@ unsafe extern "system" fn keyboard_hook_proc(
         let mode_active = MODE_ENABLED.load(Ordering::SeqCst);
         // Modifier keys always pass through so other apps see them
         let is_modifier = matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5 | 0x5B | 0x5C);
+
+        // Numpad bindings work the same with NumLock on or off.
+        let vk = if is_bound_key(vk) { vk } else { numlock_off_vk(vk) };
 
         if mode_active && !is_modifier && is_bound_key(vk) {
             // Track held state so movement (and combo checks) can read it without
